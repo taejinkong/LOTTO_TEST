@@ -1958,6 +1958,371 @@ function exportLedger() {
   URL.revokeObjectURL(url);
 }
 
+/* ── 꿈 상징 실험 (상징 사전 v1, dream/dictionary_v1.md) ──
+   꿈·사건 소재를 정해 둔 규칙(R0~R3)으로만 숫자로 바꾸고, 추첨 전에 잠근다.
+   평가는 '상징 번호가 본번호로 나온 비율'을 무작위 6/45와 비교하는 것 하나다.
+   대조군은 같은 장수의 무작위 조합이다. 사후 연상은 따로 적고 채점에 넣지 않는다.
+   가족 날짜는 이 브라우저에만 저장한다(앱 데이터·저장소에 넣지 않음). */
+const DREAM_KEY = "lottoDreamLogV1";
+const DREAM_FAMILY_KEY = "lottoDreamFamilyV1";
+const DREAM_DICT_VERSION = "v1";
+const DREAM_MAX_SYMBOLS = 6;
+const DREAM_MIN_SYMBOL_TRIALS = 180;
+const DREAM_RULES = {
+  R0: { label: "R0 본 숫자", order: 0, hint: "꿈에서 또렷하게 읽은 1~45 숫자 그대로" },
+  R1: { label: "R1 개수", order: 1, hint: "꿈·사건에서 직접 센 개수" },
+  R3: { label: "R3 기념일", order: 2, hint: "소재와 이어진 기념일의 월·일" },
+  R2: { label: "R2 고정표", order: 3, hint: "고정표에 적힌 소재만" },
+};
+const DREAM_R2 = [
+  ["네잎클로버", 4], ["사계절", 4], ["한 손 / 손가락", 5], ["별 모양(꼭짓점)", 5],
+  ["곤충(다리)", 6], ["주사위", 6], ["무지개", 7], ["일주일·요일", 7], ["문어·거미", 8],
+  ["야구팀", 9], ["축구팀", 11], ["12지 띠·12달·시계판", 12], ["하루 24시간", 24], ["한 달(30일)", 30],
+];
+const DREAM_R3 = [
+  ["빼빼로 → 빼빼로데이 11/11", 11, 11], ["초콜릿 → 밸런타인데이 2/14", 2, 14],
+  ["사탕 → 화이트데이 3/14", 3, 14], ["어린이·장난감 → 어린이날 5/5", 5, 5],
+  ["카네이션·부모님 → 어버이날 5/8", 5, 8], ["트리·산타 → 크리스마스 12/25", 12, 25],
+  ["태극기 → 삼일절 3/1", 3, 1], ["태극기 → 광복절 8/15", 8, 15],
+];
+const DREAM_FAMILY_SLOTS = [["A", "가족 생일 A"], ["B", "가족 생일 B"], ["C", "가족 생일 C"], ["W", "결혼기념일"]];
+const DRAW_WEEK_MS = 7 * 24 * 3600 * 1000;
+const FIRST_SALES_CLOSE = Date.UTC(2002, 11, 7, 11, 0); // 1회 추첨일 20:00 KST
+/* 데이터 갱신과 무관하게, 지금 살 수 있는 회차(판매 마감 전인 가장 이른 회차). */
+function upcomingRound(now = Date.now()) {
+  let round = Math.floor((now - FIRST_SALES_CLOSE) / DRAW_WEEK_MS) + 1;
+  if (now >= FIRST_SALES_CLOSE + (round - 1) * DRAW_WEEK_MS) round++;
+  return Math.max(1, round);
+}
+const salesCloseOf = (round) => new Date(FIRST_SALES_CLOSE + (round - 1) * DRAW_WEEK_MS);
+function loadDreamLog() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(DREAM_KEY) || "[]");
+    return Array.isArray(parsed) ? parsed : [];
+  } catch { return []; }
+}
+function saveDreamLog(records) { localStorage.setItem(DREAM_KEY, JSON.stringify(records)); }
+function loadDreamFamily() {
+  try { return JSON.parse(localStorage.getItem(DREAM_FAMILY_KEY) || "{}") || {}; } catch { return {}; }
+}
+function dreamAnniversaries() {
+  const family = loadDreamFamily();
+  const list = DREAM_R3.map(([label, m, d]) => ({ id: label, label, numbers: [...new Set([m, d])] }));
+  for (const [key, label] of DREAM_FAMILY_SLOTS) {
+    const m = Number(family[key]?.m), d = Number(family[key]?.d);
+    if (m >= 1 && m <= 12 && d >= 1 && d <= 31) list.push({ id: `family:${key}`, label: `${label} (${m}/${d})`, record: label, numbers: [...new Set([m, d])] });
+  }
+  return list;
+}
+/* 소재 목록 → 상징 번호. 또렷함 높은 순, 같으면 R0→R1→R3→R2, 같은 숫자는 한 번만, 최대 6개. */
+function dreamSymbolSet(items) {
+  const candidates = [];
+  items.forEach((item, index) => {
+    for (const number of item.numbers) {
+      candidates.push({ number, clarity: item.clarity, order: DREAM_RULES[item.rule].order, index, label: item.label });
+    }
+  });
+  candidates.sort((a, b) => b.clarity - a.clarity || a.order - b.order || a.index - b.index);
+  const seen = new Set(), kept = [], dropped = [];
+  for (const c of candidates) {
+    if (seen.has(c.number)) continue;
+    seen.add(c.number);
+    (kept.length < DREAM_MAX_SYMBOLS ? kept : dropped).push(c.number);
+  }
+  return { symbols: kept, dropped };
+}
+function maxOverlapWith(lines, numbers) {
+  const set = new Set(numbers);
+  return lines.reduce((worst, line) => Math.max(worst, line.numbers.filter((n) => set.has(n)).length), 0);
+}
+/* 꿈 조합: 상징 번호를 조합마다 1~2개만 고정(돌아가며), 나머지는 상징이 아닌 번호에서 무작위.
+   대조군: 1~45 완전 무작위. 둘 다 조합끼리 겹침 2개 이하를 우선 지킨다. */
+function buildDreamLines(symbols, count, seed) {
+  const rng = createSeededRandom(`${seed}|dream`);
+  const all = Array.from({ length: 45 }, (_, i) => i + 1);
+  const filler = all.filter((n) => !symbols.includes(n));
+  const pick = (base, pool, lines) => {
+    let best = null;
+    for (let attempt = 0; attempt < 3000; attempt++) {
+      const numbers = [...base, ...sample(pool, 6 - base.length, rng)].sort((a, b) => a - b);
+      const overlap = maxOverlapWith(lines, numbers);
+      if (!best || overlap < best.overlap) best = { numbers, overlap };
+      if (overlap <= 2) break;
+    }
+    return best.numbers;
+  };
+  const dream = [];
+  let pointer = 0;
+  for (let i = 0; i < count; i++) {
+    const size = symbols.length >= 2 && i % 2 === 0 ? 2 : 1;
+    const fixed = [];
+    for (let k = 0; k < size; k++) fixed.push(symbols[(pointer + k) % symbols.length]);
+    pointer = (pointer + size) % symbols.length;
+    dream.push({ numbers: pick(fixed, filler, dream), fixed: [...new Set(fixed)].sort((a, b) => a - b) });
+  }
+  const control = [];
+  for (let i = 0; i < count; i++) control.push({ numbers: pick([], all, control) });
+  return { dream, control };
+}
+function dreamOutcome(record) {
+  const draw = D.draws.find((row) => row[0] === record.targetRound);
+  if (!draw) return { draw: null };
+  const winning = new Set(numsOf(draw));
+  const late = new Date(record.lockedAt) >= salesCloseOf(record.targetRound);
+  const grade = (lines) => lines.map((line) => lineGrade(line.numbers, draw));
+  return {
+    draw, late,
+    symbolHits: record.symbols.filter((n) => winning.has(n)),
+    dream: grade(record.dreamLines),
+    control: grade(record.controlLines),
+  };
+}
+function dreamScorecard() {
+  const log = loadDreamLog();
+  let pending = 0, late = 0;
+  const rows = [];
+  for (const record of log) {
+    const outcome = dreamOutcome(record);
+    if (!outcome.draw) { pending++; continue; }
+    if (outcome.late) { late++; continue; }
+    rows.push({ record, outcome });
+  }
+  const m = (r) => r.record.symbols.length;
+  const n = rows.reduce((t, r) => t + m(r), 0);
+  const hits = rows.reduce((t, r) => t + r.outcome.symbolHits.length, 0);
+  const expected = n * 6 / 45;
+  /* 한 회차 안의 상징 번호끼리는 초기하분포. */
+  const variance = rows.reduce((t, r) => t + m(r) * (6 / 45) * (39 / 45) * (45 - m(r)) / 44, 0);
+  const z = variance > 0 ? (hits - expected) / Math.sqrt(variance) : 0;
+  const sumMatches = (key) => rows.reduce((t, r) => t + r.outcome[key].reduce((s, g) => s + g.matches, 0), 0);
+  const prizes = (key) => rows.reduce((t, r) => t + r.outcome[key].filter((g) => g.grade).length, 0);
+  const lines = (key) => rows.reduce((t, r) => t + r.outcome[key].length, 0);
+  return {
+    rows, pending, late, n, hits, expected, z,
+    dream: { lines: lines("dream"), matches: sumMatches("dream"), prizes: prizes("dream") },
+    control: { lines: lines("control"), matches: sumMatches("control"), prizes: prizes("control") },
+  };
+}
+let dreamDraft = null;
+function dreamItemsFromForm() {
+  return $$("#dreamItems .dream-item").map((row) => {
+    const rule = row.querySelector(".dream-rule").value;
+    const label = row.querySelector(".dream-label").value.trim();
+    const clarity = Number(row.querySelector(".dream-clarity").value);
+    let numbers = [], source = "";
+    if (rule === "R0" || rule === "R1") {
+      const value = Number(row.querySelector(".dream-number").value);
+      if (Number.isInteger(value) && value >= 1 && value <= 45) numbers = [value];
+    } else if (rule === "R2") {
+      const entry = DREAM_R2[Number(row.querySelector(".dream-pick").value)];
+      if (entry) { numbers = [entry[1]]; source = entry[0]; }
+    } else {
+      const entry = dreamAnniversaries().find((a) => a.id === row.querySelector(".dream-pick").value);
+      if (entry) { numbers = entry.numbers; source = entry.record || entry.label; }
+    }
+    return { label, rule, clarity, numbers, source };
+  });
+}
+function dreamValueControl(rule) {
+  if (rule === "R0" || rule === "R1") {
+    return `<input type="number" class="dream-number" min="1" max="45" inputmode="numeric" placeholder="1~45" />`;
+  }
+  const options = rule === "R2"
+    ? DREAM_R2.map(([label, n], i) => `<option value="${i}">${escapeHtml(label)} → ${n}</option>`)
+    : dreamAnniversaries().map((a) => `<option value="${escapeHtml(a.id)}">${escapeHtml(a.label)} → ${a.numbers.join(", ")}</option>`);
+  return `<select class="dream-pick">${options.join("")}</select>`;
+}
+function addDreamItemRow() {
+  const row = el("div", "dream-item",
+    `<input type="text" class="dream-label" placeholder="소재 (예: 노른자 2개)" maxlength="40" />` +
+    `<select class="dream-rule">${Object.entries(DREAM_RULES).map(([id, r]) => `<option value="${id}">${r.label}</option>`).join("")}</select>` +
+    `<span class="dream-value">${dreamValueControl("R0")}</span>` +
+    `<select class="dream-clarity" aria-label="또렷함"><option value="3">또렷함 3</option><option value="2" selected>또렷함 2</option><option value="1">또렷함 1</option></select>` +
+    `<button class="ghost slim dream-remove" type="button" aria-label="소재 삭제">삭제</button>`);
+  $("#dreamItems").appendChild(row);
+}
+function renderDreamSymbols() {
+  const items = dreamItemsFromForm().filter((item) => item.numbers.length);
+  const { symbols, dropped } = dreamSymbolSet(items);
+  $("#dreamSymbols").innerHTML = symbols.length
+    ? `<div class="dream-symbols"><span class="muted-inline">상징 번호 ${symbols.length}개</span>${ballsHtml([...symbols].sort((a, b) => a - b))}` +
+      (dropped.length ? `<span class="muted-inline">6개 초과로 뺀 번호: ${dropped.join(", ")}</span>` : "") + `</div>`
+    : `<p class="muted">소재를 넣으면 상징 번호가 여기에 나옵니다. 상징 번호가 0개인 주는 실험에서 빼고 무작위로만 삽니다.</p>`;
+}
+function renderDreamFamily() {
+  const family = loadDreamFamily();
+  const locked = loadDreamLog().length > 0;
+  $("#dreamFamilyState").textContent = locked ? "고정됨" : `${DREAM_FAMILY_SLOTS.filter(([k]) => family[k]?.m && family[k]?.d).length}개 등록`;
+  $("#dreamFamilyBody").innerHTML =
+    `<p class="muted">이 브라우저에만 저장되고 앱 데이터나 저장소에는 올라가지 않습니다. ` +
+    (locked ? "첫 기록을 잠근 뒤라 v1을 쓰는 동안 바꿀 수 없습니다." : "첫 기록을 잠그기 전까지만 고칠 수 있습니다.") + `</p>` +
+    `<div class="controls">` + DREAM_FAMILY_SLOTS.map(([key, label]) =>
+      `<label>${label}<span class="dream-date"><input type="number" data-family="${key}" data-part="m" min="1" max="12" placeholder="월" value="${escapeHtml(family[key]?.m ?? "")}" ${locked ? "disabled" : ""} />` +
+      `<input type="number" data-family="${key}" data-part="d" min="1" max="31" placeholder="일" value="${escapeHtml(family[key]?.d ?? "")}" ${locked ? "disabled" : ""} /></span></label>`).join("") +
+    `</div>`;
+}
+function renderDreamDraft() {
+  const box = $("#dreamPreview");
+  if (!dreamDraft) { box.innerHTML = ""; return; }
+  const close = salesCloseOf(dreamDraft.targetRound);
+  box.innerHTML =
+    `<div class="dream-lines"><h4>꿈 조합 ${dreamDraft.dreamLines.length}장 <span class="muted-inline">상징 번호는 테두리 표시</span></h4>` +
+    dreamDraft.dreamLines.map((line) => ballsHtml(line.numbers, line.fixed)).join("") + `</div>` +
+    `<div class="dream-lines"><h4>대조군 ${dreamDraft.controlLines.length}장 <span class="muted-inline">완전 무작위</span></h4>` +
+    dreamDraft.controlLines.map((line) => ballsHtml(line.numbers)).join("") + `</div>` +
+    `<p class="muted">잠그면 원문·소재·상징 번호·두 묶음이 SHA-256 영수증과 함께 저장되고 고칠 수 없습니다. ` +
+    `${dreamDraft.targetRound}회 판매 마감(${close.toLocaleString("ko-KR", { timeZone: "Asia/Seoul", month: "numeric", day: "numeric", weekday: "short", hour: "numeric", minute: "2-digit" })}) 뒤에 잠근 기록은 채점에서 빠집니다.</p>` +
+    `<button class="primary slim" id="dreamLockBtn">추첨 전 잠금</button> <span class="save-status" id="dreamLockStatus"></span>`;
+}
+function renderDreamScore() {
+  const s = dreamScorecard();
+  const pct = (v) => `${(v * 100).toFixed(1)}%`;
+  let verdict;
+  if (!s.n) verdict = "아직 채점된 기록 없음";
+  else if (s.n < DREAM_MIN_SYMBOL_TRIALS) verdict = `표본 부족 (상징 번호 ${s.n}/${DREAM_MIN_SYMBOL_TRIALS}개)`;
+  else if (s.z >= 2) verdict = `무작위보다 높음 (z=${s.z.toFixed(2)})`;
+  else if (s.z <= -2) verdict = `무작위보다 낮음 (z=${s.z.toFixed(2)})`;
+  else verdict = `무작위와 구분 안 됨 (z=${s.z.toFixed(2)})`;
+  const notes = [];
+  if (s.pending) notes.push(`추첨 대기 ${s.pending}건`);
+  if (s.late) notes.push(`판매 마감 뒤 잠금 ${s.late}건 제외`);
+  $("#dreamScore").innerHTML =
+    `<div class="kpis diagnostic">` +
+    `<div class="kpi"><div class="big">${s.n ? pct(s.hits / s.n) : "–"}</div><div class="lbl">상징 번호 적중률 · 무작위 13.3%</div><div class="lbl">${s.hits}/${s.n} · 기대 ${s.expected.toFixed(1)}</div><div class="hint-verdict">${escapeHtml(verdict)}</div></div>` +
+    `<div class="kpi"><div class="big">${s.dream.lines ? (s.dream.matches / s.dream.lines).toFixed(2) : "–"}</div><div class="lbl">꿈 조합 장당 적중 · 무작위 0.80</div><div class="lbl">${s.dream.lines}장 · 5등 이상 ${s.dream.prizes}장</div></div>` +
+    `<div class="kpi"><div class="big">${s.control.lines ? (s.control.matches / s.control.lines).toFixed(2) : "–"}</div><div class="lbl">대조군 장당 적중 · 무작위 0.80</div><div class="lbl">${s.control.lines}장 · 5등 이상 ${s.control.prizes}장</div></div>` +
+    `</div>` +
+    `<p class="muted"><small>판정은 상징 번호가 누적 ${DREAM_MIN_SYMBOL_TRIALS}개(주 5개면 약 36주) 쌓인 뒤 z로 합니다. 그 전의 적중은 근거로 쓰지 않습니다.` +
+    (notes.length ? ` · ${notes.join(" · ")}` : "") + `</small></p>`;
+}
+function renderDreamLog() {
+  const log = loadDreamLog().sort((a, b) => String(b.lockedAt).localeCompare(String(a.lockedAt)));
+  $("#dreamLog").innerHTML = log.map((record) => {
+    const outcome = dreamOutcome(record);
+    const winning = outcome.draw ? new Set(numsOf(outcome.draw)) : null;
+    const symbols = [...record.symbols].sort((a, b) => a - b).map((n) =>
+      `<span class="hint-num ${winning ? (winning.has(n) ? "ok" : "ng") : ""}">${n}</span>`).join("");
+    const lineRows = (lines, results, fixedOf) => lines.map((line, i) =>
+      `<div class="ledger-line">${ballsHtml(line.numbers, fixedOf(line))}<div class="result">${results ? `<b>${results[i].label}</b> · ${results[i].matches}개 일치` : "추첨 전"}</div></div>`).join("");
+    const state = !outcome.draw ? `<span class="ledger-state pending">추첨 대기</span>`
+      : outcome.late ? `<span class="ledger-state">마감 뒤 잠금 · 채점 제외</span>`
+      : `<span class="ledger-state scored">상징 ${outcome.symbolHits.length}/${record.symbols.length} 적중</span>`;
+    const items = record.items.map((item) =>
+      `<span class="meta-chip">${escapeHtml(item.label || "(소재)")} · ${escapeHtml(DREAM_RULES[item.rule]?.label || item.rule)}${item.source ? ` ${escapeHtml(item.source)}` : ""} → ${item.numbers.join(", ")} · 또렷함 ${item.clarity}</span>`).join("");
+    return `<details class="card ledger-entry dream-entry"><summary class="ledger-entry-head"><div><h3>${record.targetRound}회 · 상징 ${symbols}</h3>` +
+      `<div class="time">잠금 ${escapeHtml(new Date(record.lockedAt).toLocaleString("ko-KR"))} · 사전 ${escapeHtml(record.dictVersion)}</div></div>${state}</summary>` +
+      `<div class="ledger-entry-body">` +
+      (record.text ? `<p class="dream-text">${escapeHtml(record.text)}</p>` : "") +
+      `<div class="ledger-settings">${items}</div>` +
+      (outcome.draw ? `<p class="muted">실제 ${record.targetRound}회 ${numsOf(outcome.draw).join(" · ")} + 보너스 ${bonusOf(outcome.draw)}</p>` : "") +
+      `<h4>꿈 조합</h4>${lineRows(record.dreamLines, outcome.dream, (line) => line.fixed)}` +
+      `<h4>대조군</h4>${lineRows(record.controlLines, outcome.control, () => [])}` +
+      `<label class="grow">사후 연상 (채점 제외)<textarea class="dream-posthoc" data-receipt="${escapeHtml(record.receipt)}" rows="2" placeholder="결과를 보고 떠오른 연결은 여기에만 적습니다.">${escapeHtml(record.postHoc || "")}</textarea></label>` +
+      `<div class="receipt">SHA-256 ${escapeHtml(record.receipt)}</div></div></details>`;
+  }).join("");
+}
+function renderDream() {
+  $("#dreamRound").textContent = `${upcomingRound()}회`;
+  renderDreamFamily();
+  renderDreamSymbols();
+  renderDreamDraft();
+  renderDreamScore();
+  renderDreamLog();
+}
+function bindDream() {
+  if (!$("#dreamCard")) return;
+  $("#dreamDictBody").innerHTML =
+    `<p class="muted">소재를 숫자로 바꾸는 방법은 아래 넷뿐입니다. 숫자 붙이기(1·2→12), 뒤집기, 더하기·곱하기, 배수(11→33), ×10, 추첨일은 쓰지 않습니다. ` +
+    `상징 번호는 최대 ${DREAM_MAX_SYMBOLS}개이고, 같은 숫자는 한 번만 셉니다. 넘치면 또렷함이 높은 소재부터, 같으면 R0→R1→R3→R2 순으로 남깁니다.</p>` +
+    `<ul class="dream-rules">${Object.values(DREAM_RULES).map((r) => `<li><b>${r.label}</b> ${r.hint}</li>`).join("")}</ul>` +
+    `<p class="muted"><b>고정표</b> ${DREAM_R2.map(([l, n]) => `${escapeHtml(l)} ${n}`).join(" · ")}</p>` +
+    `<p class="muted"><b>기념일</b> ${DREAM_R3.map(([l]) => escapeHtml(l)).join(" · ")} · 가족 생일(그 가족이 꿈이나 사건에 직접 나올 때) · 결혼기념일(결혼식·웨딩드레스·결혼반지 장면)</p>`;
+  addDreamItemRow();
+  $("#dreamAddItem").addEventListener("click", () => { addDreamItemRow(); renderDreamSymbols(); });
+  $("#dreamItems").addEventListener("click", (event) => {
+    if (!event.target.closest(".dream-remove")) return;
+    event.target.closest(".dream-item").remove();
+    renderDreamSymbols();
+  });
+  $("#dreamItems").addEventListener("change", (event) => {
+    if (event.target.classList.contains("dream-rule")) {
+      event.target.closest(".dream-item").querySelector(".dream-value").innerHTML = dreamValueControl(event.target.value);
+    }
+    renderDreamSymbols();
+  });
+  $("#dreamItems").addEventListener("input", renderDreamSymbols);
+  $("#dreamFamilyBody").addEventListener("change", (event) => {
+    const input = event.target.closest("[data-family]");
+    if (!input || loadDreamLog().length) return;
+    const family = loadDreamFamily();
+    family[input.dataset.family] = { ...(family[input.dataset.family] || {}), [input.dataset.part]: input.value ? Number(input.value) : "" };
+    try { localStorage.setItem(DREAM_FAMILY_KEY, JSON.stringify(family)); } catch { /* 저장 실패 시 다음 입력에서 다시 시도 */ }
+    renderDreamFamily();
+    $$("#dreamItems .dream-item").forEach((row) => {
+      if (row.querySelector(".dream-rule").value === "R3") row.querySelector(".dream-value").innerHTML = dreamValueControl("R3");
+    });
+    renderDreamSymbols();
+  });
+  $("#dreamGenBtn").addEventListener("click", () => {
+    const errBox = $("#dreamError");
+    errBox.hidden = true;
+    try {
+      const rawItems = dreamItemsFromForm();
+      const bad = rawItems.filter((item) => !item.numbers.length);
+      if (bad.length) throw new Error("숫자가 비었거나 1~45 밖인 소재가 있습니다. 고치거나 삭제해 주세요.");
+      const items = rawItems.filter((item) => item.numbers.length);
+      if (!items.length) throw new Error("상징 번호가 없습니다. 꿈이 없는 주는 실험에서 빼고 무작위로만 삽니다.");
+      if (items.some((item) => !item.label)) throw new Error("모든 소재에 이름을 적어 주세요 (예: 노른자 2개).");
+      const text = $("#dreamText").value.trim();
+      if (!text) throw new Error("꿈·사건 원문을 먼저 적어 주세요. 원문이 있어야 사후에 덧붙인 해석과 구분됩니다.");
+      const { symbols, dropped } = dreamSymbolSet(items);
+      const targetRound = upcomingRound();
+      const count = Number($("#dreamCount").value);
+      const seed = `${targetRound}|${Date.now()}`;
+      const { dream, control } = buildDreamLines(symbols, count, seed);
+      dreamDraft = {
+        kind: "dream", dictVersion: DREAM_DICT_VERSION, targetRound, dataCutoffRound: D.meta.lastRound,
+        text, items, symbols, dropped, seed, dreamLines: dream, controlLines: control, createdAt: new Date().toISOString(),
+      };
+      renderDreamDraft();
+    } catch (e) { errBox.textContent = e.message; errBox.hidden = false; }
+  });
+  $("#dreamPreview").addEventListener("click", async (event) => {
+    if (!event.target.closest("#dreamLockBtn") || !dreamDraft) return;
+    const status = $("#dreamLockStatus");
+    try {
+      if (upcomingRound() !== dreamDraft.targetRound) throw new Error("대상 회차의 판매가 마감됐습니다. 다시 만들어 주세요.");
+      const locked = { ...dreamDraft, lockedAt: new Date().toISOString() };
+      const receipt = await sha256Hex(locked);
+      const log = loadDreamLog();
+      log.push({ ...locked, receipt });
+      saveDreamLog(log);
+      dreamDraft = null;
+      renderDream();
+      showNotice("꿈 기록을 잠갔습니다", `${locked.targetRound}회 · 상징 번호 ${locked.symbols.join(", ")} · 영수증 ${receipt.slice(0, 12)}… 추첨 뒤 자동으로 채점됩니다.`);
+    } catch (e) { status.textContent = e.message; }
+  });
+  $("#dreamLog").addEventListener("change", (event) => {
+    const box = event.target.closest(".dream-posthoc");
+    if (!box) return;
+    const log = loadDreamLog();
+    const record = log.find((r) => r.receipt === box.dataset.receipt);
+    if (!record) return;
+    record.postHoc = box.value.trim(); // 영수증 계산 대상이 아니다(잠근 뒤 추가하는 메모).
+    saveDreamLog(log);
+  });
+  $("#dreamExportBtn").addEventListener("click", () => {
+    const blob = new Blob([JSON.stringify({ exportedAt: new Date().toISOString(), app: "LOTTO_TEST", dictVersion: DREAM_DICT_VERSION, records: loadDreamLog() }, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `lotto-dream-log-${new Date().toISOString().slice(0, 10)}.json`;
+    link.click();
+    URL.revokeObjectURL(url);
+  });
+  renderDream();
+}
+
 /* ── 구매 기록 ─────────────────────────
    실제로 산 번호를 회차별로 쌓고, 추첨 결과로 채점해 무작위 기대값과 나란히 본다.
    예측 원장(잠금·영수증)과 달리 사후 입력을 허용한다. 실력 측정이 아니라 지출·당첨 장부다.
@@ -2637,6 +3002,7 @@ function init() {
   bindFilters();
   bindActions();
   bindPurchases();
+  bindDream();
   renderNotes();
   renderDashboard();
   renderBacktest();
@@ -2664,6 +3030,11 @@ window.LOTTO_SCORING = {
   parsePurchaseText,
   purchaseOutcome,
   purchaseStats,
+  upcomingRound,
+  dreamSymbolSet,
+  buildDreamLines,
+  DREAM_R2,
+  DREAM_R3,
 };
 
 if (typeof document !== "undefined") {

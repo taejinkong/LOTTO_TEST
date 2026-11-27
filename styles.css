@@ -672,3 +672,36 @@ button { font-family: inherit; cursor: pointer; border: none; font-size: 15px; }
 .notice-dialog h3 { margin: 0 0 8px; font-size: 16px; }
 .notice-dialog p { margin: 0 0 14px; color: var(--muted); font-size: 13.5px; line-height: 1.6; }
 .notice-dialog button.primary { width: 100%; }
+
+/* 꿈 상징 실험 */
+textarea {
+  width: 100%; font: inherit; font-size: 14px; color: var(--ink); background: var(--card);
+  border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; resize: vertical;
+}
+textarea:focus { outline: 2px solid var(--blue-l); outline-offset: 0; border-color: var(--blue-l); }
+.dream-card > .experiment-panel { margin-bottom: 10px; }
+.dream-field { margin-bottom: 10px; }
+.dream-item { display: grid; grid-template-columns: 1fr auto auto auto auto; gap: 6px; align-items: center; margin-bottom: 6px; }
+.dream-item input.dream-label { width: 100%; }
+.dream-item .dream-value input { width: 80px; }
+.dream-item .dream-value select { max-width: 220px; min-width: 0; }
+.dream-item select { min-width: 0; }
+.dream-item .dream-remove { padding: 9px 10px; }
+.dream-symbols { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 12px 0; }
+.dream-lines { margin: 12px 0; }
+.dream-lines h4, .dream-entry h4 { margin: 10px 0 6px; font-size: 13px; }
+.dream-lines .balls { margin-bottom: 6px; }
+.dream-subhead { margin-top: 18px !important; }
+.dream-date { display: flex; gap: 4px; }
+.dream-date input { width: 64px !important; }
+.dream-rules { margin: 0 0 10px; padding-left: 18px; font-size: 13px; line-height: 1.7; }
+.dream-entry summary { cursor: pointer; list-style: none; }
+.dream-entry summary::-webkit-details-marker { display: none; }
+.dream-entry .hint-num { margin-left: 2px; }
+.dream-text { white-space: pre-wrap; font-size: 13px; background: var(--line2); border-radius: 8px; padding: 8px 10px; }
+#dreamExportBtn { margin-top: 8px; }
+@media (max-width: 560px) {
+  .dream-item { grid-template-columns: 1fr 1fr; }
+  .dream-item input.dream-label { grid-column: 1 / -1; }
+  .dream-item .dream-value, .dream-item .dream-value select, .dream-item .dream-value input { width: 100%; max-width: none; }
+}

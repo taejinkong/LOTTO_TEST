@@ -168,6 +168,36 @@
       <span class="save-status" id="generationSaveStatus"></span>
       <div id="savedGenerationList"></div>
     </div>
+    <div class="card dream-card" id="dreamCard">
+      <h3>꿈 상징 실험 <span class="muted-inline">상징 사전 v1 · 대상 <span id="dreamRound"></span></span></h3>
+      <p class="muted">꿈·사건을 정해 둔 규칙으로만 숫자로 바꾸고, 추첨 전에 잠급니다. 꿈 조합은 상징 번호를 1~2개만 고정하고
+        나머지는 무작위로 채우며, 같은 장수의 무작위 대조군을 함께 기록합니다. 확인하는 것은
+        '상징 번호가 무작위(13.3%)보다 자주 나오는가' 하나이고, 조합 하나의 1등 확률은 바뀌지 않습니다.</p>
+      <details class="experiment-panel">
+        <summary>상징 사전 v1 <span class="guide-tag">허용 규칙과 표</span></summary>
+        <div id="dreamDictBody"></div>
+      </details>
+      <details class="experiment-panel">
+        <summary>가족 날짜 <span id="dreamFamilyState"></span></summary>
+        <div id="dreamFamilyBody"></div>
+      </details>
+      <label class="grow dream-field">꿈·사건 원문 (있는 그대로)<textarea id="dreamText" rows="3" maxlength="2000" placeholder="예: 빼빼로 상자를 고르는데 일반 빼빼로가 계속 안 보였다. 아침에 아내가 계란을 깼더니 노른자가 2개였다."></textarea></label>
+      <div id="dreamItems"></div>
+      <button class="ghost slim" id="dreamAddItem" type="button">+ 소재 추가</button>
+      <div id="dreamSymbols"></div>
+      <div class="controls">
+        <label>꿈 조합 장수 (대조군도 같은 장수)<select id="dreamCount">
+          <option value="3">3장</option><option value="5" selected>5장</option><option value="10">10장</option>
+        </select></label>
+        <button class="primary slim" id="dreamGenBtn" type="button">꿈 조합 + 대조군 만들기</button>
+      </div>
+      <p class="error" id="dreamError" hidden></p>
+      <div id="dreamPreview"></div>
+      <h3 class="dream-subhead">누적 채점</h3>
+      <div id="dreamScore"></div>
+      <div id="dreamLog"></div>
+      <button class="ghost slim" id="dreamExportBtn" type="button">꿈 기록 JSON 내보내기</button>
+    </div>
     <div class="card subtle"><button class="ghost" id="qpBtn">완전 무작위 1장</button><div id="qpResult"></div></div>
   </section>
 
