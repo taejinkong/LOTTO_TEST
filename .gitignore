@@ -21,3 +21,6 @@ scratchpad/
 
 # 구매 기록 내보내기 (개인 구매 내역, 공개 저장소 제외)
 lotto-purchases-*.json
+
+# 꿈 상징 실험의 가족 날짜 (개인 정보, 공개 저장소 제외)
+*.local.md
