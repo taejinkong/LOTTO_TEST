@@ -275,7 +275,7 @@ function renderNotes() {
   $("#notes").innerHTML =
     `데이터: 동행복권 공식 당첨 결과 ${D.meta.firstRound}~${D.meta.lastRound}회, ${D.meta.count}회.<br>` +
     `필터는 표·차트·KPI·히트맵에 함께 적용됩니다.<br>` +
-    `후보 생성 모델: ${D.prediction.name}, 다음 대상 ${D.prediction.nextRound}회.<br>` +
+    `후보 생성 모델: ${D.prediction.name}, 대상 ${upcomingRound()}회 (학습 자료 ${D.meta.lastRound}회까지).<br>` +
     `모든 단일 조합의 1등 확률은 1/8,145,060으로 같습니다.`;
 }
 
@@ -438,26 +438,67 @@ function acOf(numbers) {
   return distinct - (numbers.length - 1);
 }
 const NO_LOW_RULES = [
-  { id: "nl_consec_0_or_3", tier: "A", label: "연번 0쌍 또는 3쌍 이상", share: 636580,
+  /* 예전 연번 규칙 두 개는 저장된 생성 결과·예측 원장이 당시 의미(3쌍 '이상')를 유지하도록 남겨 두고
+     메뉴에서만 숨긴다(legacy). 새 연번 조건은 아래 nl_pairs_* 로 따로 둔다. */
+  { id: "nl_consec_0_or_3", tier: "A", legacy: true, label: "연번 0쌍 또는 3쌍 이상", share: 636580,
     description: "붙은 번호 쌍이 아예 없거나 3쌍 이상인 조합", test: (n) => { const c = consecutiveCount(n); return c === 0 || c >= 3; } },
-  { id: "nl_consec_3", tier: "A", label: "연번 3쌍 이상", share: 42805,
+  { id: "nl_consec_3", tier: "A", legacy: true, label: "연번 3쌍 이상", share: 42805,
     description: "예: 22-23-24 + 27-28. 조합의 2.6%만 남는 좁은 조건", test: (n) => consecutiveCount(n) >= 3 },
-  { id: "nl_last_44", tier: "A", label: "마지막 번호 44~45", share: 515592,
-    description: "가장 큰 번호가 44 또는 45", test: (n) => n[n.length - 1] >= 44 },
+  { id: "nl_last_44", tier: "A", section: "compose", label: "44 또는 45가 하나 이상 포함", share: 515592,
+    description: "가장 큰 번호가 44~45인 것과 같은 뜻. 44·45가 함께 있으면 44–45도 연속 1쌍", test: (n) => n[n.length - 1] >= 44 },
   { id: "nl_ac_4_5", tier: "B", label: "AC값 4~5", share: 128324,
     description: "번호 간 차이의 종류가 적은(간격이 반복되는) 조합", test: (n) => { const a = acOf(n); return a === 4 || a === 5; } },
   { id: "nl_sum_lt_140", tier: "B", label: "합계 140 미만", share: 177255,
     description: "6개 합이 139 이하 (11~45 조합 평균은 168)", test: (n) => n.reduce((s, x) => s + x, 0) < 140 },
-  { id: "nl_high_3", tier: "B", label: "31~45가 정확히 3개", share: 518700,
+  { id: "nl_high_3", tier: "B", section: "compose", label: "31~45에서 정확히 3개", share: 518700,
     description: "큰 번호 절반 구성", test: (n) => n.filter((x) => x >= 31).length === 3 },
+  /* 같은 group 안의 규칙은 '또는'으로, group끼리와 나머지 규칙은 '그리고'로 묶는다. */
+  { id: "nl_pairs_0", section: "pairs", group: "pairs", label: "0쌍", share: 593775,
+    description: "붙은 번호 쌍이 하나도 없음", test: (n) => consecutiveCount(n) === 0 },
+  { id: "nl_pairs_3", section: "pairs", group: "pairs", label: "정확히 3쌍", share: 40600,
+    description: "예: 11-12-13 + 31-32. 4쌍 이상은 제외", test: (n) => consecutiveCount(n) === 3 },
 ];
+const NO_LOW_SECTIONS = [
+  { key: "pairs", title: "연속 번호 쌍 수", note: "둘 다 고르면 0쌍 또는 정확히 3쌍(1·2·4·5쌍 제외)" },
+  { key: "compose", title: "번호 구성", note: "고른 조건을 모두 만족" },
+  { key: "other", title: "기타 우세 후보", note: "고른 조건을 모두 만족" },
+];
+const NO_LOW_PAIR_LABELS = { nl_pairs_0: "연속 0쌍", nl_pairs_3: "연속 정확히 3쌍" };
 const noLowRuleById = (id) => NO_LOW_RULES.find((rule) => rule.id === id);
-const noLowLabel = (id) => noLowRuleById(id)?.label || id;
-function noLowMask(ruleIds) {
-  return ruleIds.reduce((mask, id) => mask | (1 << NO_LOW_RULES.findIndex((rule) => rule.id === id)), 0);
+const noLowLabel = (id) => NO_LOW_PAIR_LABELS[id] || noLowRuleById(id)?.label || id;
+/* 선택 규칙을 '그리고' 비트와 group별 '또는' 비트로 나눈다. */
+function noLowParts(ruleIds) {
+  let all = 0;
+  const groups = new Map();
+  for (const id of ruleIds) {
+    const index = NO_LOW_RULES.findIndex((rule) => rule.id === id);
+    if (index < 0) throw new Error(`알 수 없는 1~10 제외 규칙입니다: ${id}`);
+    const group = NO_LOW_RULES[index].group;
+    if (group) groups.set(group, (groups.get(group) || 0) | (1 << index));
+    else all |= 1 << index;
+  }
+  return { all, any: [...groups.values()] };
+}
+function noLowMatcher(ruleIds) {
+  const { all, any } = noLowParts(ruleIds);
+  return (mask) => (mask & all) === all && any.every((bits) => (mask & bits) !== 0);
 }
 function matchesNoLowRules(numbers, ruleIds) {
-  return ruleIds.every((id) => noLowRuleById(id).test(numbers));
+  const and = [], groups = new Map();
+  for (const id of ruleIds) {
+    const rule = noLowRuleById(id);
+    if (!rule) return false;
+    if (rule.group) groups.set(rule.group, [...(groups.get(rule.group) || []), rule]);
+    else and.push(rule);
+  }
+  return and.every((rule) => rule.test(numbers)) && [...groups.values()].every((rules) => rules.some((rule) => rule.test(numbers)));
+}
+/* 저장·TXT·원장에 남길 사람이 읽는 설명. 연번 그룹은 '또는'으로 묶어 보여 준다. */
+function describeNoLowRules(ruleIds = []) {
+  const pairs = ruleIds.filter((id) => noLowRuleById(id)?.group === "pairs");
+  const rest = ruleIds.filter((id) => !pairs.includes(id)).map(noLowLabel);
+  const pairText = pairs.length ? [`연속 ${pairs.map((id) => noLowRuleById(id).label).join(" 또는 ")}`] : [];
+  return [...pairText, ...rest].join(" · ");
 }
 /* 11~45 조합 전수 표(약 10MB). 여러 규칙을 함께 켰을 때의 정확한 비중과, 좁은 조건에서도
    막힘 없이 후보를 뽑기 위해 처음 쓸 때 한 번만 만든다. */
@@ -487,10 +528,61 @@ function noLowCombinedShare(ruleIds) {
   if (!ruleIds.length) return NO_LOW_TOTAL;
   if (ruleIds.length === 1) return noLowRuleById(ruleIds[0]).share;
   const { masks, count } = noLowTable();
-  const sel = noLowMask(ruleIds);
+  const pass = noLowMatcher(ruleIds);
   let passed = 0;
-  for (let i = 0; i < count; i++) if ((masks[i] & sel) === sel) passed++;
+  for (let i = 0; i < count; i++) if (pass(masks[i])) passed++;
   return passed;
+}
+/* 고정·제외수와 선택 조건(연번 없음 옵션 포함)을 함께 만족하는 11~45 조합 수를 세고,
+   0개면 무엇을 풀었을 때 몇 개가 생기는지 알려 준다. */
+function noLowFeasibility({ ruleIds = [], fix = [], exclude = [], noConsec = false }) {
+  const { combos, masks, count: total } = noLowTable();
+  const blocked = new Uint8Array(46), want = new Uint8Array(46);
+  exclude.forEach((number) => { blocked[number] = 1; });
+  fix.forEach((number) => { want[number] = 1; });
+  const fixOk = new Uint8Array(total), noConsecOk = new Uint8Array(total);
+  for (let i = 0; i < total; i++) {
+    let ok = true, hasFix = 0, pairs = 0;
+    for (let j = i * 6; j < i * 6 + 6; j++) {
+      if (blocked[combos[j]]) ok = false;
+      hasFix += want[combos[j]];
+      if (j > i * 6 && combos[j] - combos[j - 1] === 1) pairs++;
+    }
+    fixOk[i] = ok && hasFix === fix.length ? 1 : 0;
+    noConsecOk[i] = pairs === 0 ? 1 : 0;
+  }
+  const countWith = (ids, useFix, useNoConsec) => {
+    const pass = noLowMatcher(ids);
+    let n = 0;
+    for (let i = 0; i < total; i++) {
+      if (useFix && !fixOk[i]) continue;
+      if (useNoConsec && !noConsecOk[i]) continue;
+      if (pass(masks[i])) n++;
+    }
+    return n;
+  };
+  const passed = countWith(ruleIds, true, noConsec);
+  const options = [];
+  if (!passed) {
+    const pairIds = ruleIds.filter((id) => noLowRuleById(id)?.group === "pairs");
+    const tries = ruleIds.filter((id) => !pairIds.includes(id)).map((id) => ({ label: `'${noLowLabel(id)}' 해제`, ids: ruleIds.filter((x) => x !== id) }));
+    if (pairIds.length) tries.unshift({ label: `연속 번호 쌍 조건(${describeNoLowRules(pairIds)}) 해제`, ids: ruleIds.filter((x) => !pairIds.includes(x)) });
+    if (pairIds.length === 1) {
+      const other = pairIds[0] === "nl_pairs_0" ? "nl_pairs_3" : "nl_pairs_0";
+      tries.push({ label: `연속 '${noLowRuleById(other).label}'도 허용`, ids: [...ruleIds, other] });
+    }
+    for (const t of tries) options.push({ label: t.label, count: countWith(t.ids, true, noConsec) });
+    if (noConsec) options.push({ label: "'연번 제외' 옵션 해제", count: countWith(ruleIds, true, false) });
+    if (fix.length || exclude.some((n) => n > 10)) options.push({ label: "고정·제외수 비우기", count: countWith(ruleIds, false, noConsec) });
+  }
+  return { passed, options };
+}
+function noLowFeasibilityMessage({ options }) {
+  const helpful = options.filter((o) => o.count > 0).sort((a, b) => b.count - a.count);
+  const head = "고정·제외수와 선택한 조건을 함께 만족하는 11~45 조합이 없습니다.";
+  if (!helpful.length) return `${head} 조건을 두 개 이상 줄이거나 고정·제외수를 줄여 주세요.`;
+  return `${head} 다음 중 하나를 완화하면 만들 수 있습니다: ` +
+    helpful.map((o) => `${o.label} → ${o.count.toLocaleString()}개`).join(" / ");
 }
 /* 과거 '1~10 없는 1등'에서 규칙(들)을 동시에 만족한 비율. 발견 구간(≤1249)과 이후(전향)를 나눠 센다. */
 function noLowHistory(ruleIds) {
@@ -520,17 +612,24 @@ function selectedNoLowRuleIds() {
 function renderNoLowRules() {
   const box = $("#noLowRules");
   if (!box) return;
-  box.className = "experiment-rules";
-  box.innerHTML = NO_LOW_RULES.map((rule) => {
+  box.className = "nolow-groups";
+  const ruleHtml = (rule) => {
     const h = noLowHistory([rule.id]);
     const theory = rule.share / NO_LOW_TOTAL;
     const obs = h.found.n ? h.found.pass / h.found.n : 0;
     const above = h.periods.filter((p) => p.n && p.pass / p.n > theory).length;
     return `<div class="experiment-rule">` +
       `<input type="checkbox" id="nolow-${rule.id}" data-nolow="${rule.id}" disabled />` +
-      `<label for="nolow-${rule.id}"><span class="tier tier-${rule.tier}">${rule.tier}</span> ${escapeHtml(rule.label)}<small>${escapeHtml(rule.description)}</small></label>` +
+      `<label for="nolow-${rule.id}">${rule.tier ? `<span class="tier tier-${rule.tier}">${rule.tier}</span> ` : ""}${escapeHtml(rule.label)}<small>${escapeHtml(rule.description)}</small></label>` +
       `<div class="rates">과거 ${(obs * 100).toFixed(1)}%<br>이론 ${(theory * 100).toFixed(1)}% · ${(obs / theory).toFixed(2)}배<br>기간 ${above}/${h.periods.length}</div>` +
     `</div>`;
+  };
+  box.innerHTML = NO_LOW_SECTIONS.map((section) => {
+    const order = { nl_high_3: 0, nl_last_44: 1 };
+    const rules = NO_LOW_RULES.filter((rule) => !rule.legacy && (rule.section || "other") === section.key)
+      .sort((a, b) => (order[a.id] ?? 9) - (order[b.id] ?? 9));
+    return `<div class="nolow-group"><div class="nolow-group-head"><b>${escapeHtml(section.title)}</b><small>${escapeHtml(section.note)}</small></div>` +
+      `<div class="experiment-rules">${rules.map(ruleHtml).join("")}</div></div>`;
   }).join("");
   $$("#noLowRules input[data-nolow]").forEach((input) => input.addEventListener("change", renderNoLowRisk));
   renderNoLowRisk();
@@ -539,7 +638,7 @@ function renderNoLowRisk() {
   const on = $("#noLowMode").checked;
   $$("#noLowRules input[data-nolow]").forEach((input) => { input.disabled = !on; });
   const ids = selectedNoLowRuleIds();
-  $("#noLowSummary").textContent = on ? `켜짐 · 규칙 ${ids.length}개` : "꺼짐";
+  $("#noLowSummary").textContent = on ? (ids.length ? `켜짐 · ${describeNoLowRules(ids)}` : "켜짐 · 조건 없음") : "꺼짐";
   const box = $("#noLowRisk");
   const all = noLowHistory([]);
   const baseRate = all.found.n / NO_LOW_FOUND_THROUGH;
@@ -552,7 +651,8 @@ function renderNoLowRisk() {
   if (!ids.length) { box.innerHTML = head; return; }
   const share = noLowCombinedShare(ids);
   if (!share) {
-    box.innerHTML = `${head}<br><b>선택한 규칙을 동시에 만족하는 11~45 조합이 없습니다.</b> 규칙을 줄여 주세요(예: 합계 140 미만과 마지막 번호 44~45·31~45 3개는 함께 성립하기 어렵습니다).`;
+    const f = noLowFeasibility({ ruleIds: ids });
+    box.innerHTML = `${head}<br><b>${escapeHtml(noLowFeasibilityMessage(f).replace("고정·제외수와 선택한", "선택한"))}</b>`;
     return;
   }
   const h = noLowHistory(ids);
@@ -562,7 +662,7 @@ function renderNoLowRisk() {
   const fwd = h.forward.n
     ? `${NO_LOW_FOUND_THROUGH + 1}회 이후 전향 검증: 1~10 없는 1등 ${h.forward.n}회 중 ${h.forward.pass}회 만족(이론대로면 ${(h.forward.n * theory).toFixed(1)}회).`
     : `${NO_LOW_FOUND_THROUGH + 1}회 이후 1~10 없는 1등이 나오면 여기서 전향 검증합니다.`;
-  box.innerHTML = `${head}<br><b>선택 규칙 동시 만족</b> · 11~45 조합의 ${(theory * 100).toFixed(2)}%(${share.toLocaleString()}개) · ` +
+  box.innerHTML = `${head}<br><b>선택 조건(${escapeHtml(describeNoLowRules(ids))}) 만족</b> · 11~45 조합의 ${(theory * 100).toFixed(2)}%(${share.toLocaleString()}개) · ` +
     `과거 1~10 없는 1등 ${h.found.pass}/${h.found.n}회(${(obs * 100).toFixed(1)}%) → <b>${theory ? (obs / theory).toFixed(2) : "-"}배</b> · 250회 기간 ${above}/${h.periods.length}에서 우세.<br>` +
     `${fwd} 이 배수는 1~${NO_LOW_FOUND_THROUGH}회로 사후에 고른 후보라 실제보다 크게 보일 수 있습니다.`;
 }
@@ -886,7 +986,7 @@ function generateCombos({
     if (!matchesScenario(numbers, scenario)) return;
     if (!matchesExperimentalRules(numbers, activeRuleIds)) return;
     if (noLowRuleIds.length && !matchesNoLowRules(numbers, noLowRuleIds)) return;
-    found.set(key, { numbers, parts: scoreParts(numbers, modelName) });
+    found.set(key, { numbers, parts: order === "random" ? null : scoreParts(numbers, modelName) });
   };
   const buildPool = (size) => {
     const found = new Map();
@@ -895,7 +995,7 @@ function generateCombos({
     if (noLowRuleIds.length) {
       if (available.some((number) => number <= 10)) throw new Error("1~10 제외 규칙은 1~10이 제외된 상태에서만 쓸 수 있습니다.");
       const { combos, masks, count: total } = noLowTable();
-      const sel = noLowMask(noLowRuleIds);
+      const passRules = noLowMatcher(noLowRuleIds);
       const blocked = new Uint8Array(46);
       excluded.forEach((number) => { blocked[number] = 1; });
       const want = new Uint8Array(46);
@@ -903,7 +1003,7 @@ function generateCombos({
       const passing = new Int32Array(total);
       let n = 0;
       for (let i = 0; i < total; i++) {
-        if ((masks[i] & sel) !== sel) continue;
+        if (!passRules(masks[i])) continue;
         let ok = true, hasFix = 0;
         for (let j = i * 6; j < i * 6 + 6; j++) {
           if (blocked[combos[j]]) { ok = false; break; }
@@ -1019,7 +1119,9 @@ function generateCombos({
     if (limit === null) {
       reason = `조건(고정·제외·필터·규칙)을 만족하는 조합이 ${best.generatedPoolSize.toLocaleString()}개뿐입니다. 조건을 줄이면 더 만들 수 있습니다.`;
     } else {
-      const cause = available.length <= 30
+      const cause = noLowRuleIds.length
+        ? `1~10 제외 조건과 고정·제외를 함께 만족하는 조합이 ${best.attempts.toLocaleString()}개라 서로 덜 겹치게 고를 여유가 적습니다. `
+        : available.length <= 30
         ? `고를 수 있는 번호가 ${available.length}개뿐이라 서로 덜 겹치는 조합을 많이 만들 수 없습니다(조합 수학의 한계). `
         : fix.length || exclude.length
           ? `고정·제외를 빼면 ${available.length}개 번호에서 ${needed}개씩 고르게 되어 조합 여유가 적습니다. `
@@ -1029,6 +1131,7 @@ function generateCombos({
     }
     shortfall = { requested: count, made: best.combos.length, reason };
   }
+  for (const item of best.combos) item.parts ??= scoreParts(item.numbers, modelName);
   const diagnostics = portfolioDiagnostics(best.combos);
   diagnostics.hintOutlook = hintOutlook(best.combos, { fix, exclude, activeRuleIds }, diagnostics);
   return {
@@ -1244,7 +1347,7 @@ function renderHintOutlook(outlook, lines, settings) {
     if (settings.userExclude?.length) parts.push(`제외 ${settings.userExclude.join(", ")}`);
   } else if (settings.exclude.length) parts.push(`제외 ${settings.exclude.join(", ")}`);
   if (settings.activeRuleIds?.length) parts.push(`실험 필터 ${settings.activeRuleIds.length}개`);
-  if (settings.noLowRuleIds?.length) parts.push(`1~10 제외 우세 규칙 ${settings.noLowRuleIds.length}개`);
+  if (settings.noLowRuleIds?.length) parts.push(`1~10 제외 조건 ${describeNoLowRules(settings.noLowRuleIds)}`);
   const row = (data) =>
     `<tr class="${data.cls}"><td>${data.label}</td><td data-label="무작위 확률">${data.key === "overall" ? "–" : pct(data.p)}</td>` +
     `<td data-label="5등">${data.fifth.toFixed(2)}장</td><td data-label="4등">${data.fourth.toFixed(2)}장</td>` +
@@ -1345,7 +1448,7 @@ function renderCombos(result, settings) {
     (usageCap ? `<span class="meta-chip">번호 사용 상한 ${usageCap}장</span>` : "") +
     `<span class="meta-chip">과거 1등 ${historySize.toLocaleString()}개 제외</span>` +
     `<span class="meta-chip${activeRuleIds.length ? " warn" : ""}">실험 필터 ${activeRuleIds.length}개</span>` +
-    (settings.noLowMode ? `<span class="meta-chip warn">1~10 제외 · 우세 규칙 ${settings.noLowRuleIds.length}개</span>` : "")
+    (settings.noLowMode ? `<span class="meta-chip warn">1~10 제외${settings.noLowRuleIds.length ? ` · ${escapeHtml(describeNoLowRules(settings.noLowRuleIds))}` : ""}</span>` : "")
   ));
   combos.forEach(({ numbers, parts }, index) => {
     const row = el("div", "combo");
@@ -1362,7 +1465,7 @@ function renderCombos(result, settings) {
   if (diagnostics) wrap.appendChild(renderDiagnostics(diagnostics, { ...settings, combosForCoverage: combos }));
   currentGeneration = {
     schemaVersion: 1,
-    targetRound: D.prediction.nextRound,
+    targetRound: upcomingRound(),
     dataCutoffRound: D.meta.lastRound,
     model: modelName,
     modelName: modelLabel,
@@ -1405,8 +1508,10 @@ function renderCombos(result, settings) {
       })) : null,
     } : null,
   };
+  $("#generatorTitle").textContent = `${currentGeneration.targetRound}회 후보 생성`;
   $("#lockCard").hidden = false;
-  $("#lockStatus").textContent = "";
+  $("#lockStatus").textContent = currentGeneration.dataCutoffRound < currentGeneration.targetRound - 1
+    ? `직전 결과 미반영 · ${currentGeneration.dataCutoffRound}회까지의 자료로 ${currentGeneration.targetRound}회를 예측합니다.` : "";
   $("#lockBtn").disabled = false;
   $("#generationSaveCard").hidden = false;
   $("#generationSaveStatus").textContent = "";
@@ -1468,7 +1573,7 @@ function generationText(record) {
       ? `후보 풀 ${settings.candidatePool.length}개 ${settings.candidatePool.join(", ")}`
       : settings.excluded?.length ? `제외 번호 ${settings.excluded.join(", ")}` : "제외 번호 없음",
     filters.length ? `실험 필터 ${filters.join(", ")}` : "실험 필터 없음",
-    ...(settings.noLowMode ? [`1~10 제외 모드${settings.noLowRules?.length ? ` · 우세 규칙 ${settings.noLowRules.map(noLowLabel).join(", ")}` : ""}`] : []),
+    ...(settings.noLowMode ? [`1~10 제외 모드${settings.noLowRules?.length ? ` · 조건 ${describeNoLowRules(settings.noLowRules)}` : ""}`] : []),
   ];
   const generatedAt = new Date(record.generatedAt || record.savedAt || Date.now()).toLocaleString("ko-KR");
   const lines = (record.lines || []).map((line, index) =>
@@ -1885,9 +1990,51 @@ function renderHintScore() {
     (notes.length ? `<p class="muted"><small>${notes.join(" · ")}</small></p>` : "") +
     `</div>`;
 }
+/* 고정·제외(후보 풀 포함)와 실제 생성 장수를 맞춘 균등 비복원 추출.
+   점수, 과거 당첨조합 제외, 패턴 필터와 줄 사이 분산은 생성기의 배치 효과에 포함한다. */
+function matchedControl(record) {
+  const { fixed, excluded } = record.settings;
+  const blocked = new Set([...fixed, ...excluded]);
+  const pool = Array.from({ length: 45 }, (_, i) => i + 1).filter(n => !blocked.has(n));
+  const count = record.lines.length;
+  if (count > choose(pool.length, 6 - fixed.length)) throw new Error("대조군의 가능한 조합 수를 초과했습니다.");
+  const rng = createSeededRandom(`matched-v1|${record.targetRound}|${record.seed}|${fixed}|${excluded}`);
+  const lines = new Map();
+  while (lines.size < count) {
+    const numbers = [...fixed, ...sample(pool, 6 - fixed.length, rng)].sort((a, b) => a - b);
+    lines.set(numbers.join(","), { numbers });
+  }
+  return [...lines.values()];
+}
+function pairedRounds(records, draws) {
+  const first = new Map();
+  for (const record of records) {
+    const time = Date.parse(record.lockedAt);
+    if (!record.controlLines || !(time < salesCloseOf(record.targetRound)) || !(record.dataCutoffRound < record.targetRound)) continue;
+    const prior = first.get(record.targetRound);
+    if (!prior || time < Date.parse(prior.lockedAt)) first.set(record.targetRound, record);
+  }
+  const rows = [];
+  for (const draw of draws) {
+    const record = first.get(draw[0]);
+    if (!record) continue;
+    const won = lines => lines.some(line => lineGrade(line.numbers, draw).grade !== null);
+    rows.push({ round: draw[0], generated: won(record.lines), control: won(record.controlLines) });
+  }
+  return rows;
+}
+function renderPairedRounds(records) {
+  const rows = pairedRounds(records, D.draws);
+  const both = rows.filter(r => r.generated && r.control).length;
+  const gen = rows.filter(r => r.generated).length, ctrl = rows.filter(r => r.control).length;
+  $("#pairedScore").innerHTML = `<h3>같은 고정수로 5등 이상이 나온 회차</h3><p>채점 ${rows.length}회 · 생성기 ${gen}회 · 무작위 대조군 ${ctrl}회</p>` +
+    (rows.length ? `<p>생성기만 ${gen - both}회 · 대조군만 ${ctrl - both}회 · 양쪽 당첨 ${both}회 · 양쪽 미당첨 ${rows.length - gen - ctrl + both}회</p>` : "") +
+    '<p class="muted">회차마다 마감 전에 대조군과 함께 처음 잠근 세트 한 건을 셉니다. 대조군은 고정수·제외수·장수를 맞추고 나머지 번호를 무작위로 뽑습니다. 고정수 자체의 적중률은 힌트 적중률에서 확인하세요.</p>';
+}
 function renderLedger() {
   renderHintScore();
   const records = loadLedger().sort((a, b) => String(b.lockedAt).localeCompare(String(a.lockedAt)));
+  renderPairedRounds(records);
   const list = $("#ledgerList");
   if (!records.length) {
     list.innerHTML = `<div class="card empty-state">아직 잠근 예측이 없습니다.<br>번호 생성 화면에서 결과를 만든 뒤 <b>예측 잠금</b>을 눌러 기록하세요.</div>`;
@@ -1906,7 +2053,7 @@ function renderLedger() {
         : "분산 제한 없음",
       ...(record.settings.candidatePool?.length ? [`후보 풀 ${record.settings.candidatePool.length}개`] : []),
       filters.length ? `실험: ${filters.join("·")}` : "실험 필터 없음",
-      ...(record.settings.noLowMode ? [`1~10 제외${record.settings.noLowRules?.length ? `: ${record.settings.noLowRules.map(noLowLabel).join("·")}` : ""}`] : []),
+      ...(record.settings.noLowMode ? [`1~10 제외${record.settings.noLowRules?.length ? `: ${describeNoLowRules(record.settings.noLowRules)}` : ""}`] : []),
     ];
     const lines = record.lines.map((line, index) => {
       const result = outcome.results[index];
@@ -1915,6 +2062,11 @@ function renderLedger() {
         : `<div class="result">추첨 전</div>`;
       return `<div class="ledger-line">${ballsHtml(line.numbers, record.settings.fixed || [])}${resultHtml}</div>`;
     }).join("");
+    const controlDetails = record.controlLines ? `<details><summary>같은 조건의 무작위 대조군 ${record.controlLines.length}줄</summary>` +
+      record.controlLines.map(line => {
+        const label = outcome.draw ? lineGrade(line.numbers, outcome.draw).label : "추첨 전";
+        return `<div class="ledger-line">${ballsHtml(line.numbers, record.settings.fixed)}${label}</div>`;
+      }).join("") + "</details>" : "";
     const state = outcome.draw
       ? `<span class="ledger-state scored">${outcome.best ? `최고 ${outcome.best}등` : "채점 완료"}</span>`
       : `<span class="ledger-state pending">추첨 대기</span>`;
@@ -1923,15 +2075,18 @@ function renderLedger() {
       `<div class="time">잠금 ${escapeHtml(new Date(record.lockedAt).toLocaleString("ko-KR"))} · 데이터 ${record.dataCutoffRound}회까지</div></div>${state}</div>` +
       `<div class="ledger-entry-body"><div class="ledger-settings">${settings.map((item) => `<span class="meta-chip">${escapeHtml(item)}</span>`).join("")}</div>` +
       `${outcome.draw ? `<p class="muted">실제 ${record.targetRound}회 ${numsOf(outcome.draw).join(" · ")} + 보너스 ${bonusOf(outcome.draw)}</p>` : ""}` +
-      `${lines}<div class="receipt">SHA-256 ${escapeHtml(record.receipt)}</div></div></article>`;
+      `${controlDetails}${lines}<div class="receipt">SHA-256 ${escapeHtml(record.receipt)}</div></div></article>`;
   }).join("");
 }
 async function lockCurrentPrediction() {
   if (!currentGeneration) throw new Error("먼저 후보를 생성해 주세요.");
-  const locked = { ...currentGeneration, lockedAt: new Date().toISOString() };
+  if (upcomingRound() !== currentGeneration.targetRound) throw new Error("대상 회차 판매가 마감됐습니다. 새 회차 조합을 생성하세요.");
+  const locked = { ...currentGeneration, controlLines: matchedControl(currentGeneration), lockedAt: new Date().toISOString() };
   const receipt = await sha256Hex(locked);
   const records = loadLedger();
-  if (records.some((record) => record.receipt === receipt)) return { duplicate: true, receipt };
+  const existing = records.find(record => record.controlLines && record.generatedAt === locked.generatedAt &&
+    record.targetRound === locked.targetRound && record.seed === locked.seed);
+  if (existing) return { duplicate: true, receipt: existing.receipt };
   records.push({ ...locked, id: receipt.slice(0, 16), receipt });
   saveLedger(records);
   recordHint(locked);
@@ -2660,8 +2815,8 @@ function addPurchaseFromForm() {
   const parsed = parsePurchaseText($("#purchaseText").value);
   if (!parsed.lines.length) throw new Error("추가할 번호가 없습니다.");
   const round = parsed.round ?? parseInt($("#purchaseRound").value, 10);
-  if (!Number.isInteger(round) || round < 1 || round > D.prediction.nextRound) {
-    throw new Error(`회차는 1~${D.prediction.nextRound}회 사이여야 합니다.`);
+  if (!Number.isInteger(round) || round < 1 || round > upcomingRound()) {
+    throw new Error(`회차는 1~${upcomingRound()}회 사이여야 합니다.`);
   }
   const source = parsed.source === "qr" ? "qr" : $("#purchaseText").dataset.source === "generation" ? "generation" : "text";
   const record = {
@@ -2788,8 +2943,8 @@ async function importPurchases(file) {
 }
 
 function bindPurchases() {
-  $("#purchaseRound").value = D.prediction.nextRound;
-  $("#purchaseRound").max = D.prediction.nextRound;
+  $("#purchaseRound").value = upcomingRound();
+  $("#purchaseRound").max = upcomingRound();
   $("#purchaseAddBtn").addEventListener("click", () => {
     try {
       const record = addPurchaseFromForm();
@@ -2887,7 +3042,10 @@ function bindActions() {
         exclude = [...new Set([...exclude, ...Array.from({ length: 10 }, (_, i) => i + 1)])].sort((a, b) => a - b);
       }
       const noLowRuleIds = selectedNoLowRuleIds();
-      if (noLowRuleIds.length && !noLowCombinedShare(noLowRuleIds)) throw new Error("선택한 1~10 제외 규칙을 동시에 만족하는 조합이 없습니다. 규칙을 줄여 주세요.");
+      if (noLowMode && noLowRuleIds.length) {
+        const feasibility = noLowFeasibility({ ruleIds: noLowRuleIds, fix, exclude, noConsec: $("#genNoConsec").checked });
+        if (!feasibility.passed) throw new Error(noLowFeasibilityMessage(feasibility));
+      }
       const poolSize = parseInt($("#genPool").value, 10);
       const modelName = $("#genModel").value;
       const settings = {
@@ -2994,8 +3152,8 @@ function bindActions() {
 /* ── 초기화 ───────────────────────────── */
 function init() {
   $("#updated").textContent = `업데이트: ${D.meta.latest.date} · ${D.meta.latest.round}회`;
-  $("#generatorTitle").textContent = `${D.prediction.nextRound}회 후보 생성`;
-  $("#genSeed").value = String(D.prediction.nextRound);
+  $("#generatorTitle").textContent = `${upcomingRound()}회 후보 생성`;
+  $("#genSeed").value = String(upcomingRound());
   D.prediction.scenarios.forEach((scenario) => {
     $("#genScenario").appendChild(new Option(scenario.description, scenario.name));
   });
@@ -3017,10 +3175,14 @@ window.LOTTO_SCORING = {
   experimentalRuleChecks,
   NO_LOW_RULES,
   matchesNoLowRules,
+  describeNoLowRules,
+  noLowFeasibility,
   noLowCombinedShare,
   noLowHistory,
   createSeededRandom,
   generateCombos,
+  matchedControl,
+  pairedRounds,
   portfolioStats,
   portfolioDiagnostics,
   noPrizeDrawCount,

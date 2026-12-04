@@ -251,14 +251,14 @@ def build_rule_analysis(rows: list[Row]) -> dict:
 
 def validation_summary() -> dict:
     return {
-        "rounds": "1222~1251회",
+        "rounds": "1223~1252회",
         "count": 30,
         "sampleSize": 20_000,
         "metric": "실제 당첨 조합의 표본 추정 백분위(낮을수록 우수)",
-        "trainingBase": "1~1251회 전체(2026-09-06부터). 이전에는 606회 이후만 학습했다.",
+        "trainingBase": "1~1252회 전체(2026-09-06부터). 이전에는 606회 이후만 학습했다.",
         "variants": [
-            {"label": "페어+주기 v1", "averagePercentile": 44.6, "medianPercentile": 44.3},
-            {"label": "전체 규칙 통합 v2", "averagePercentile": 45.1, "medianPercentile": 43.0},
+            {"label": "페어+주기 v1", "averagePercentile": 47.0, "medianPercentile": 46.7},
+            {"label": "전체 규칙 통합 v2", "averagePercentile": 47.5, "medianPercentile": 48.8},
             {
                 "label": "순수 무작위 기대 기준",
                 "averagePercentile": 50.0,
